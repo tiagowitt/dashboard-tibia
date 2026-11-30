@@ -6,6 +6,7 @@ Uso:
     python -m coletor.coletar --somente ranking     # só um conjunto (pode repetir)
     python -m coletor.coletar --pasta-dados C:\\tmp  # grava em outra pasta (testes)
     python -m coletor.coletar --so-faltantes        # só o que ainda não tem o dia de hoje
+    python -m coletor.coletar --insistir            # se algo falhar (ex.: Tibia em manutenção), tenta de novo por um tempo
 
 Cada conjunto de cada mundo é coletado e gravado de forma independente: se um falhar, os
 outros continuam sendo salvos, e o script termina com código 1 para o workflow acusar o erro.
@@ -14,6 +15,7 @@ outros continuam sendo salvos, e o script termina com código 1 para o workflow 
 import argparse
 import os
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -96,6 +98,47 @@ def avisar_workflow(**saidas) -> None:
                 f.write(f"{chave}={valor}\n")
 
 
+def executar_plano(api: ClienteAPI, cfg: dict, plano: list, data_extracao: date) -> list:
+    """Coleta cada conjunto do plano. Devolve o plano do que falhou (mesmo formato), para tentar de novo."""
+    falhou = []
+    for mundo, pasta, conjuntos in plano:
+        ruins = []
+        for conjunto in conjuntos:
+            print(f"[{mundo['nome']} / {conjunto}]", flush=True)
+            try:
+                df = COLETORES[conjunto](api, cfg, mundo, data_extracao)
+                for arquivo in gravar_mensal(df, conjunto, pasta):
+                    print(f"  gravado: {arquivo}", flush=True)
+                if conjunto == "ranking":
+                    # Troca de nick: só complementa os dados, então uma falha aqui não derruba a coleta.
+                    try:
+                        detectar_do_dia(api, mundo["nome"], pasta, data_extracao)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  aviso: checagem de troca de nick falhou: {e}", file=sys.stderr, flush=True)
+            except (ErroAPI, KeyError) as e:
+                print(f"  ERRO: {e}", file=sys.stderr, flush=True)
+                ruins.append(conjunto)
+        if ruins:
+            falhou.append((mundo, pasta, ruins))
+    return falhou
+
+
+def coletar_insistindo(executar, plano: list, minutos: float, intervalo: float,
+                       dormir=time.sleep, relogio=time.monotonic) -> list:
+    """Executa o plano e, enquanto sobrar falha e houver tempo, espera `intervalo` minutos e
+    tenta de novo só o que falhou. Feito para manutenção do Tibia às 06:30: em vez de esperar a
+    reserva do GitHub (que atrasa horas), a própria coleta pega os dados assim que o jogo volta."""
+    limite = relogio() + minutos * 60
+    falhou = executar(plano)
+    while falhou and relogio() + intervalo * 60 <= limite:
+        nomes = ", ".join(f"{m['nome']}/{c}" for m, _, cs in falhou for c in cs)
+        print(f"Falharam: {nomes}. Tentando de novo em {intervalo:g} min "
+              f"(até {max(0, (limite - relogio()) / 60):.0f} min restantes).", flush=True)
+        dormir(intervalo * 60)
+        falhou = executar(falhou)
+    return falhou
+
+
 def main() -> int:
     cfg = carregar_config()
     nomes_mundos = [m["nome"] for m in cfg["mundos"]]
@@ -106,6 +149,9 @@ def main() -> int:
                         help="coletar só este conjunto (pode repetir)")
     parser.add_argument("--so-faltantes", action="store_true",
                         help="pular o que já tem o dia de hoje (execuções de reserva)")
+    parser.add_argument("--insistir", action="store_true",
+                        help="se algo falhar, tentar de novo a cada [coleta] intervalo_insistencia_minutos "
+                             "por até [coleta] insistir_minutos (config.toml)")
     parser.add_argument("--pasta-dados", type=Path, default=PASTA_DADOS)
     args = parser.parse_args()
 
@@ -137,26 +183,16 @@ def main() -> int:
         return 0
     avisar_workflow(coletou="true")
 
-    falhas = []
-    for mundo, pasta, conjuntos in plano:
-        for conjunto in conjuntos:
-            print(f"[{mundo['nome']} / {conjunto}]", flush=True)
-            try:
-                df = COLETORES[conjunto](api, cfg, mundo, data_extracao)
-                for arquivo in gravar_mensal(df, conjunto, pasta):
-                    print(f"  gravado: {arquivo}", flush=True)
-                if conjunto == "ranking":
-                    # Troca de nick: só complementa os dados, então uma falha aqui não derruba a coleta.
-                    try:
-                        detectar_do_dia(api, mundo["nome"], pasta, data_extracao)
-                    except Exception as e:  # noqa: BLE001
-                        print(f"  aviso: checagem de troca de nick falhou: {e}", file=sys.stderr, flush=True)
-            except (ErroAPI, KeyError) as e:
-                print(f"  ERRO: {e}", file=sys.stderr, flush=True)
-                falhas.append(f"{mundo['nome']}/{conjunto}")
+    executar = lambda p: executar_plano(api, cfg, p, data_extracao)  # noqa: E731
+    if args.insistir:
+        falhou = coletar_insistindo(executar, plano, cfg["coleta"]["insistir_minutos"],
+                                    cfg["coleta"]["intervalo_insistencia_minutos"])
+    else:
+        falhou = executar(plano)
 
-    if falhas:
-        print(f"Falharam: {', '.join(falhas)}", file=sys.stderr)
+    if falhou:
+        nomes = ", ".join(f"{m['nome']}/{c}" for m, _, cs in falhou for c in cs)
+        print(f"Falharam: {nomes}", file=sys.stderr)
         return 1
     print("Coleta concluída.")
     return 0

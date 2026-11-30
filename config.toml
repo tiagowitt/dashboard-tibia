@@ -6,6 +6,8 @@ paginas_highscore = 20          # 50 por página = top 1000
 user_agent = "dashboard-tibia/1.0 (+https://github.com/tiagowitt/dashboard-tibia)"
 timeout_segundos = 30
 tentativas = 5                  # retry em 429/5xx com backoff exponencial
+insistir_minutos = 180          # com --insistir (coleta diária): tenta de novo o que falhou por até 3 h
+intervalo_insistencia_minutos = 10  # ... esperando 10 min entre as tentativas (ex.: Tibia em manutenção)
 
 [regras]
 dias_troca_de_dono = 10         # mais que isso sem aparecer no top = nova sessão

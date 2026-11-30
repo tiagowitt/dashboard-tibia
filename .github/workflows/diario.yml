@@ -24,7 +24,7 @@ concurrency:
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 210         # a coleta pode insistir por até 3 h (Tibia em manutenção)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -41,7 +41,7 @@ jobs:
       - name: Coletar highscore, kills e guilds
         id: coleta
         continue-on-error: true
-        run: python -m coletor.coletar ${{ inputs.forcar && '' || '--so-faltantes' }}
+        run: python -m coletor.coletar --insistir ${{ inputs.forcar && '' || '--so-faltantes' }}
 
       # Se o dia já estava completo (coletou=false), não há nada para gerar nem commitar.
       - name: Gerar agregados do dashboard
